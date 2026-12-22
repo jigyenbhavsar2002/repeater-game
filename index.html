@@ -1,0 +1,742 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quantum Repeater Policy Explorer</title>
+<meta name="claude:search" content="Interactive game and simulator of a linear quantum repeater chain with noisy memories. Slide the physical parameters, then send generation, swap, distillation and discard instructions step by step, guided by the best available policy, and try to beat its average waiting time. Shows the true chain, the agent's belief, link fidelities and the remaining expected waiting time. Entanglement distribution, repeater scheduling, reinforcement learning demo.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: instrument panel. Parameter sliders on the left, the chain in the middle, instructions and log below it. */
+:root{
+  --bg:#f3f5f7; --surface:#ffffff; --line:#d5dbe1; --ink:#16202b; --muted:#5a6775;
+  --accent:#0b5f8a; --accent-ink:#ffffff; --hint:#8a2fb8; --plan:#b45309;
+  --good:#18794e; --bad:#b42318; --gold:#c98a00; --fl:38%;
+  --display:"IBM Plex Sans Condensed","Arial Narrow",sans-serif; --body:"IBM Plex Sans",system-ui,sans-serif; --mono:"IBM Plex Mono",ui-monospace,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#10161c; --surface:#18212a; --line:#2c3944; --ink:#e6ecf1; --muted:#97a5b2;
+  --accent:#58b4e0; --accent-ink:#08202d; --hint:#d08cf0; --plan:#f0a04b; --good:#5fd09a; --bad:#ff8a7a; --gold:#f2c04a; --fl:62%; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#10161c; --surface:#18212a; --line:#2c3944; --ink:#e6ecf1; --muted:#97a5b2;
+  --accent:#58b4e0; --accent-ink:#08202d; --hint:#d08cf0; --plan:#f0a04b; --good:#5fd09a; --bad:#ff8a7a; --gold:#f2c04a; --fl:62%; color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.45 var(--body)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--surface);border-radius:6px;padding:6px 11px}
+button:hover:not(:disabled){border-color:var(--accent)}
+button:disabled{opacity:.45;cursor:not-allowed}
+button:focus-visible,input:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+h1,h2{font-family:var(--display);font-weight:600;margin:0;text-wrap:balance}
+h2{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px}
+.muted{color:var(--muted)} .small{font-size:13px} .note{margin:10px 0 0;font-size:12.5px;color:var(--muted)}
+</style>
+</head>
+<body>
+
+<style>
+.top{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:baseline;padding:16px 20px 6px}
+.top h1{font-size:26px}
+.top p{margin:0;max-width:72ch}
+.app{display:grid;grid-template-columns:320px minmax(0,1fr);gap:16px;padding:10px 20px 28px;align-items:start}
+@media (max-width:900px){.app{grid-template-columns:1fr;padding:10px 16px 24px}}
+.rail,.main{display:flex;flex-direction:column;gap:14px;min-width:0}
+</style>
+<header class="top">
+  <h1>Quantum Repeater Policy Explorer</h1>
+  <p class="muted small">You are the agent that controls a repeater chain. Create an end-to-end entangled link above the target fidelity in as few time steps as you can. Times are in units of l/c.</p>
+</header>
+
+<div class="app">
+<aside class="rail">
+
+<style>
+.sl{display:grid;grid-template-columns:1fr auto;gap:0 8px;align-items:baseline;margin-top:9px}
+.sl label{font-size:13px}
+.sl output{font-family:var(--mono);font-size:13px;font-variant-numeric:tabular-nums}
+.sl input[type=range]{grid-column:1/-1;width:100%;accent-color:var(--accent);margin:2px 0 0}
+.check{display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13px}
+#quick{width:100%;padding:6px 7px;border:1px solid var(--line);border-radius:6px;background:var(--surface);margin-top:8px}
+.boxes{grid-column:1/-1;display:flex;gap:5px;margin-top:3px}
+.boxes button{padding:3px 13px;font-family:var(--mono);font-size:13px}
+.boxes button.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+</style>
+<section class="card" aria-labelledby="h-set">
+  <h2 id="h-set">Physical parameters</h2>
+  <select id="quick" aria-label="Start from a setting trained for the paper"></select>
+  <div id="sliders"></div>
+  <label class="check"><input id="p-delays" type="checkbox" checked> Classical-communication delays</label>
+  <p class="note">Links whose fidelity falls below 0.5 are dropped.</p>
+</section>
+
+<style>
+.best{font-family:var(--mono);font-size:26px;font-variant-numeric:tabular-nums;line-height:1.2;margin-top:6px}
+.bar2{height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin-top:8px}
+.bar2 i{display:block;height:100%;width:0;background:var(--accent);transition:width .15s}
+.poltab{width:100%;border-collapse:collapse;margin-top:8px;font-size:13px}
+.poltab td{padding:3px 0;border-top:1px solid var(--line);vertical-align:top}
+.poltab td:last-child{text-align:right;font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap;padding-left:6px}
+.poltab tr.lead td{font-weight:600}
+</style>
+<section class="card" aria-labelledby="h-pol">
+  <h2 id="h-pol">Best policy for these parameters</h2>
+  <div class="best" id="best">…</div>
+  <div class="small" id="bestname">expected waiting time from the empty chain</div>
+  <div class="bar2" aria-hidden="true"><i id="searchbar"></i></div>
+  <p class="small" id="searchmsg" style="margin:6px 0 0">Preparing.</p>
+  <table class="poltab" id="poltab"></table>
+  <p class="note" id="polnote"></p>
+</section>
+
+<style>
+.field{display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap}
+.field label{font-size:13px;color:var(--muted)}
+.field input[type=number]{width:92px;padding:5px 7px;border:1px solid var(--line);border-radius:6px;background:var(--surface);font-family:var(--mono)}
+.field select{padding:5px 7px;border:1px solid var(--line);border-radius:6px;background:var(--surface);max-width:100%}
+</style>
+<section class="card" aria-labelledby="h-ep">
+  <h2 id="h-ep">Episode</h2>
+  <div class="field"><label for="seed">Random seed</label><input id="seed" type="number" min="0" step="1" value="1"><button id="newseed" type="button">New seed</button></div>
+  <div class="field"><label for="hintpol">Hints and auto-steps from</label><select id="hintpol"></select></div>
+  <label class="check"><input id="showhint" type="checkbox" checked> Show the hint (switch off to test your own strategy)</label>
+  <p class="note" id="record">The same seed with the same instructions repeats the same episode.</p>
+</section>
+</aside>
+
+<main class="main">
+
+<style>
+.tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+@media (max-width:1100px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:440px){.tiles{grid-template-columns:1fr}}
+.tile{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-width:0}
+.tile .k{font-size:12px;letter-spacing:.05em;text-transform:uppercase;color:var(--muted)}
+.tile .v{font-family:var(--mono);font-size:24px;font-variant-numeric:tabular-nums;line-height:1.25}
+.tile .s{font-size:12.5px;color:var(--muted);overflow-wrap:anywhere}
+.gauge{position:relative;height:8px;border-radius:4px;background:var(--line);margin:6px 0 4px}
+.gauge i{position:absolute;left:0;top:0;bottom:0;border-radius:4px;background:var(--accent);transition:width .25s}
+.gauge b{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--ink)}
+</style>
+<section class="tiles" aria-label="Status">
+  <div class="tile"><div class="k">Elapsed time</div><div class="v" id="s-t">0</div><div class="s" id="s-par">par: not known yet</div></div>
+  <div class="tile"><div class="k">Best end-to-end fidelity</div><div class="v" id="s-f">none</div>
+    <div class="gauge" aria-hidden="true"><i id="s-fbar" style="width:0"></i><b id="s-ftick" style="left:72%"></b></div><div class="s" id="s-fs">target f_T</div></div>
+  <div class="tile"><div class="k">Remaining expected wait</div><div class="v" id="s-rem">…</div><div class="s" id="s-rems">from the present state</div></div>
+  <div class="tile"><div class="k">Results outstanding</div><div class="s" id="s-flight" style="margin-top:4px">none</div></div>
+</section>
+
+<style>
+.chainhead{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between}
+.goal{font-size:13.5px;margin:6px 0 0}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.seg button{border:0;border-radius:0;padding:4px 10px;font-size:13px}
+.seg button.on{background:var(--accent);color:var(--accent-ink)}
+.view h3{font:600 13px var(--body);margin:12px 0 2px}
+.view p{margin:0 0 4px;font-size:12.5px;color:var(--muted)}
+.scroll{overflow-x:auto}
+svg.chain{display:block;width:100%;min-width:560px;height:auto}
+.chain .node{fill:var(--bg);stroke:var(--line);stroke-width:1.5}
+.chain .node.agent{stroke:var(--accent);stroke-width:2.5}
+.chain .mem{fill:var(--surface);stroke:var(--muted);stroke-width:1.2}
+.chain .mem.busy{fill:var(--muted)}
+.chain text{font-family:var(--mono);font-size:12px;fill:var(--ink)}
+.chain text.nl{font-family:var(--body);font-size:12px;fill:var(--muted)}
+.chain .lab{paint-order:stroke;stroke:var(--surface);stroke-width:4px;stroke-linejoin:round}
+.chain path.l{fill:none;stroke-linecap:round}
+.chain g.new path.l{stroke-dasharray:1;stroke-dashoffset:1;animation:draw .5s ease-out forwards}
+@keyframes draw{to{stroke-dashoffset:0}}
+.chain g.fail path.l{animation:blink .5s 2}
+@keyframes blink{50%{opacity:.2}}
+.chain path.hit{fill:none;stroke:transparent;stroke-width:16;cursor:pointer}
+.chain path.try{fill:none;stroke:var(--muted);stroke-width:1.5;stroke-dasharray:3 5;animation:march 1s linear infinite}
+@keyframes march{to{stroke-dashoffset:-16}}
+.chain path.halo{fill:none;stroke:var(--hint);stroke-width:9;opacity:.35;stroke-linecap:round}
+.chain path.sel{fill:none;stroke:var(--accent);stroke-width:10;opacity:.3;stroke-linecap:round}
+.chain .won path.l{filter:drop-shadow(0 0 5px var(--good))}
+.chain .tag{font-family:var(--body);font-weight:600;font-size:11.5px;fill:var(--plan)}
+.genrow{display:grid;gap:6px;margin-top:2px;min-width:560px}
+.gen{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:12.5px}
+.gen .step{display:inline-flex;align-items:center;gap:4px}
+.gen .step button{padding:0 8px;line-height:22px}
+.gen .n{font-family:var(--mono);min-width:1.6em;text-align:center}
+.gen .n.set{color:var(--plan);font-weight:600}
+.hb{color:var(--hint);font-weight:600;font-size:12px}
+.selbar{min-height:30px;margin-top:6px;font-size:13px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.news{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;min-height:26px}
+.news span{font-size:12.5px;border-radius:99px;padding:2px 10px;border:1px solid var(--line)}
+.news .good{color:var(--good);border-color:var(--good)} .news .bad{color:var(--bad);border-color:var(--bad)}
+</style>
+<section class="card" aria-labelledby="h-chain">
+  <div class="chainhead">
+    <h2 id="h-chain">Repeater chain</h2>
+    <div class="seg" role="group" aria-label="What to show">
+      <button type="button" data-view="both" class="on">Both</button><button type="button" data-view="true">True chain</button><button type="button" data-view="belief">Agent's belief</button>
+    </div>
+  </div>
+  <p class="goal" id="goal">Goal: one link from the first to the last node with fidelity at least f_T.</p>
+  <div class="news" id="news" aria-live="polite"><span>All memories are empty. Start by ordering generation attempts.</span></div>
+  <div class="view" id="v-true">
+    <h3>True state of the chain</h3>
+    <p>Moving dashes: generation attempt under way. Dashed link: its nodes have not heard the outcome yet. A cross marks a failed operation.</p>
+    <div class="scroll"><svg class="chain" id="svg-true" role="img" aria-label="True links of the chain" viewBox="0 0 920 150"></svg></div>
+  </div>
+  <div class="view" id="v-belief">
+    <h3 id="belief-title">What the agent knows</h3>
+    <p>Give instructions here. Click two links that meet at a node to swap them, two links between the same nodes to distil them.</p>
+    <div class="scroll"><svg class="chain" id="svg-belief" role="img" aria-label="Links the agent believes to exist" viewBox="0 0 920 150"></svg>
+      <div class="genrow" id="genrow"></div></div>
+    <div class="selbar" id="selbar"></div>
+  </div>
+</section>
+
+<style>
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.bar .primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+.bar .hintbtn{border-color:var(--hint);color:var(--hint)}
+.plan{flex:1 1 260px;font-size:13.5px;min-width:0;overflow-wrap:anywhere}
+.plan b{color:var(--plan)}
+.hintline{margin:8px 0 0;font-size:13.5px;color:var(--hint);overflow-wrap:anywhere}
+.coach{margin:8px 0 0;font-size:13.5px}
+.coach.same{color:var(--good)} .coach.diff{color:var(--plan)}
+</style>
+<section class="card" aria-label="Controls">
+  <div class="bar">
+    <button type="button" class="primary" id="send" disabled>Wait one step</button>
+    <button type="button" class="hintbtn" id="stephint" disabled>Step with the policy</button>
+    <button type="button" id="auto" disabled>Auto-play</button>
+    <button type="button" id="undo" disabled>Undo</button>
+    <button type="button" id="reset" disabled>Reset episode</button>
+    <div class="plan" id="plan">Loading.</div>
+  </div>
+  <p class="hintline" id="hintline" hidden></p>
+  <p class="coach" id="coach" hidden></p>
+</section>
+
+<style>
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
+@media (max-width:1000px){.two{grid-template-columns:1fr}}
+.grp{margin-top:10px}
+.grp .gt{font-size:13px;font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:4px}
+.chip{font-size:12.5px;padding:3px 9px;border-radius:99px}
+.chip.on{background:var(--plan);border-color:var(--plan);color:var(--surface);font-weight:600}
+.chip.hinted{box-shadow:0 0 0 2px var(--hint)}
+.chip .f{font-family:var(--mono)}
+.log{list-style:none;margin:8px 0 0;padding:0;max-height:340px;overflow-y:auto;font-size:13px}
+.log li{display:grid;grid-template-columns:44px 1fr;gap:6px;padding:2px 0;border-top:1px solid var(--line)}
+.log .t{font-family:var(--mono);color:var(--muted)}
+.log .sent{font-weight:600} .log .rep{color:var(--muted)} .log .done{color:var(--good);font-weight:600}
+.log .good span:last-child{color:var(--good)} .log .bad span:last-child{color:var(--bad)}
+.hide-phys .log .phys,.hide-phys .log .good,.hide-phys .log .bad{display:none}
+.loghead{display:flex;justify-content:space-between;align-items:center;gap:8px}
+</style>
+<div class="two">
+  <section class="card" aria-labelledby="h-ins">
+    <h2 id="h-ins">Instructions you can send now</h2>
+    <p class="note" style="margin-top:6px">Ranks (#1 is the highest fidelity) are resolved when the instruction arrives. Entries marked unconfirmed act on links that may exist by then.</p>
+    <div id="builder"><p class="note">Loading.</p></div>
+  </section>
+  <section class="card" aria-labelledby="h-log" id="logcard">
+    <div class="loghead"><h2 id="h-log">Step log</h2><button type="button" id="copylog" disabled>Copy log</button></div>
+    <ol class="log" id="log"><li><span class="t">t = 0</span><span class="muted">All memories empty.</span></li></ol>
+  </section>
+</div>
+
+<style>
+dialog{border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--ink);padding:20px;max-width:min(540px,92vw)}
+dialog::backdrop{background:rgba(0,0,0,.45)}
+dialog h3{font:600 22px var(--display);margin:0 0 2px}
+.stars{font-size:34px;letter-spacing:6px;color:var(--line);line-height:1.1}
+.stars b{color:var(--gold);font-weight:400;display:inline-block;animation:pop .45s backwards}
+.stars b:nth-child(2){animation-delay:.15s} .stars b:nth-child(3){animation-delay:.3s}
+@keyframes pop{from{transform:scale(0)}70%{transform:scale(1.3)}}
+.cmp{width:100%;border-collapse:collapse;margin:10px 0}
+.cmp td{padding:5px 0;border-top:1px solid var(--line)}
+.cmp td:last-child{text-align:right;font-family:var(--mono);white-space:nowrap;padding-left:8px}
+.cmp tr.you td{font-weight:600}
+</style>
+<dialog id="summary" aria-labelledby="sum-h">
+  <div class="stars" id="sum-stars" aria-hidden="true"></div>
+  <h3 id="sum-h">Delivered</h3>
+  <p id="sum-p" style="margin:0"></p>
+  <table class="cmp" id="sum-t"></table>
+  <div class="bar"><button type="button" class="primary" id="again">Play again, same seed</button><button type="button" id="another">New seed</button><button type="button" id="closesum">Close</button></div>
+</dialog>
+</main>
+</div>
+
+<script src="presets.js"></script>
+<script src="engine.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const R = window.Repeater, PRESETS = window.REPEATER_PRESETS || [];
+const S = new R.Session();
+const tick = () => new Promise(r => setTimeout(r, 0));
+const stat = times => { const n = times.length; if (!n) return {n, mean: null, se: null}; const m = times.reduce((a, b) => a + b, 0) / n; return {n, mean: m, se: n > 1 ? Math.sqrt(times.reduce((a, b) => a + (b - m) ** 2, 0) / (n - 1) / n) : null}; };
+const pm = s => s.mean == null ? "no delivery" : s.mean.toFixed(s.mean >= 100 ? 0 : 2) + (s.se == null ? "" : " ± " + s.se.toFixed(s.mean >= 100 ? 0 : 2));
+
+let cfg = null, st = null, spec = emptySpec(), hint = null, sel = null, view = "both";
+let autoTimer = null, rollToken = 0, searchToken = 0, counts = {you: 0, policy: 0, same: 0};
+let result = null;                      // outcome of the policy search for the present parameters
+const cache = new Map(), slots = new Map(), loaded = new Map(); let seen = new Set(), paramTimer = null, lastNews = 0;
+
+function emptySpec() { return {disc: [], gen: {}, swap: {}, dist: {}}; }
+function cleanSpec(s) {
+  const out = {disc: s.disc.slice().sort((a, b) => (a[0] - b[0]) || (a[1] - b[1])), gen: {}, swap: {}, dist: {}};
+  const srt = l => l.map(x => x.slice()).sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
+  for (const [k, v] of Object.entries(s.gen)) if (v) out.gen[k] = v;
+  for (const [k, v] of Object.entries(s.swap)) if (v.length) out.swap[k] = srt(v);
+  for (const [k, v] of Object.entries(s.dist)) if (v.length) out.dist[k] = srt(v);
+  return out;
+}
+const isEmpty = s => !s.disc.length && !Object.keys(s.gen).length && !Object.keys(s.swap).length && !Object.keys(s.dist).length;
+const hasPair = (list, a, b) => (list || []).some(x => x[0] === a && x[1] === b);
+
+// ------------------------------------------------------------------ parameters
+const TCOH = [100, 150, 200, 300, 400, 600, 800, 1000, 1500, 2000, 5000, 10000];
+let override = {};                      // values of a trained setting that the controls cannot show (cut-off fidelity, T_coh below 100)
+const SL = [
+  {k: "N", label: "Nodes N", boxes: [3, 4, 5]},
+  {k: "M", label: "Memories per node side M", boxes: [1, 2, 3, 4]},
+  {k: "pg", label: "Generation probability p_g", min: 0.1, max: 1, step: 0.01, d: 2},
+  {k: "ps", label: "Swap probability p_s", min: 0.1, max: 1, step: 0.01, d: 2},
+  {k: "f0", label: "Fidelity of a fresh link f_0", min: 0.5, max: 1, step: 0.005, d: 3},
+  {k: "fT", label: "Target fidelity f_T", min: 0.5, max: 1, step: 0.005, d: 3},
+  {k: "T_coh", label: "Coherence time T_coh", min: 0, max: TCOH.length - 1, step: 1, list: TCOH},
+  {k: "k", label: "Agent sits at node k", min: 0, max: 3, step: 1},
+];
+function buildControls() {
+  const box = $("sliders");
+  for (const s of SL) {
+    const d = document.createElement("div"); d.className = "sl";
+    if (s.boxes) {
+      d.innerHTML = `<span id="l-${s.k}" style="font-size:13px">${s.label}</span><input type="hidden" id="p-${s.k}"><div class="boxes" role="group" aria-labelledby="l-${s.k}"></div>`;
+      for (const v of s.boxes) {
+        const b = document.createElement("button"); b.type = "button"; b.textContent = v; b.dataset.v = v;
+        b.onclick = () => { $("p-" + s.k).value = v; if (s.k === "N") { $("p-k").max = v - 1; $("p-k").value = Math.floor((v - 1) / 2); } override = {}; readouts(); applyParams(); };
+        d.lastChild.append(b);
+      }
+    } else {
+      d.innerHTML = `<label for="p-${s.k}">${s.label}</label><output id="o-${s.k}" for="p-${s.k}"></output><input type="range" id="p-${s.k}" min="${s.min}" max="${s.max}" step="${s.step}">`;
+      d.querySelector("input").addEventListener("input", () => { override = {}; readouts(); schedule(); });
+    }
+    box.append(d);
+  }
+  $("p-delays").addEventListener("change", () => { override = {}; schedule(); });
+  const q = $("quick");
+  q.add(new Option("Start from a trained setting…", ""));
+  for (const p of PRESETS) q.add(new Option(p.name, p.id));
+  q.onchange = () => { const p = PRESETS.find(x => x.id === q.value); if (p) { setControls(p.config); applyParams(); } };
+}
+function setControls(c) {
+  $("p-N").value = c.N; $("p-M").value = c.M; $("p-pg").value = c.pg; $("p-ps").value = c.ps; $("p-f0").value = c.f0; $("p-fT").value = c.fT;
+  override = {};
+  if (c.f_cut != null && c.f_cut !== 0.5) override.f_cut = c.f_cut;
+  if (!TCOH.includes(c.T_coh)) override.T_coh = c.T_coh;
+  $("p-T_coh").value = Math.max(0, TCOH.indexOf(c.T_coh)); $("p-k").max = c.N - 1; $("p-k").value = c.k;
+  $("p-delays").checked = c.delays !== false; readouts();
+}
+function readControls() {
+  const v = k => +$("p-" + k).value, r = (x, d) => +x.toFixed(d);
+  return {N: v("N"), M: v("M"), pg: r(v("pg"), 3), ps: r(v("ps"), 3), f0: r(v("f0"), 3), fT: r(v("fT"), 3), T_coh: override.T_coh || TCOH[v("T_coh")], k: Math.min(v("k"), v("N") - 1), delays: $("p-delays").checked, f_cut: override.f_cut || 0.5};
+}
+function readouts() {
+  for (const s of SL) {
+    const x = +$("p-" + s.k).value;
+    if (s.boxes) { for (const b of $("p-" + s.k).nextElementSibling.children) { b.classList.toggle("on", +b.dataset.v === x); b.setAttribute("aria-pressed", +b.dataset.v === x); } continue; }
+    $("o-" + s.k).textContent = s.list ? (override.T_coh || s.list[x]) + " l/c" : s.d ? x.toFixed(s.d) : x;
+  }
+}
+const KEYS = ["N", "M", "pg", "ps", "f0", "fT", "T_coh", "k", "delays", "f_cut"];
+const keyOf = c => KEYS.map(k => c[k]).join("|");
+const exactPreset = c => PRESETS.find(p => keyOf(p.config) === keyOf(c));
+function schedule() { clearTimeout(paramTimer); paramTimer = setTimeout(applyParams, 350); }
+
+function applyParams() {
+  clearTimeout(paramTimer); stopAuto();
+  cfg = readControls();
+  const ex = exactPreset(cfg);
+  $("quick").value = ex ? ex.id : "";
+  $("goal").textContent = `Goal: one link from node 0 to node ${cfg.N - 1} with fidelity at least ${cfg.fT}.` + (cfg.fT <= cfg.f_cut ? " (The target is not above the cut-off: any end-to-end link counts.)" : "");
+  result = cache.get(keyOf(cfg)) || null;
+  setHintOptions();
+  resetEpisode();
+  if (!result) search(); else showResult();
+}
+
+// ------------------------------------------------------------------ policies: loading and search
+window.RepeaterPolicyLoaded = d => { const p = new R.PpoPolicy(d); S.policies.set("PPO:" + d.id, p); const w = loaded.get(d.id); if (w) w.ok(); };
+function loadPolicy(id) {
+  if (!loaded.has(id)) {
+    const w = {}; w.promise = new Promise((ok, no) => { w.ok = ok; w.no = no; }); loaded.set(id, w);
+    const s = document.createElement("script"); s.src = `policies/${id}.js`; s.onerror = () => w.no(new Error("policy file missing")); document.head.append(s);
+  }
+  return loaded.get(id).promise.catch(() => null);
+}
+function label(name) {
+  if (!name.startsWith("PPO:")) return name;
+  const p = PRESETS.find(x => x.id === name.slice(4)), ex = exactPreset(cfg);
+  return ex && ex.id === p.id ? "PPO trained for this setting" : "PPO trained at " + p.short;
+}
+async function search() {
+  const token = ++searchToken, c = cfg, key = keyOf(c), msg = t => { if (token === searchToken) $("searchmsg").textContent = t; }, bar = x => { if (token === searchToken) $("searchbar").style.width = Math.round(x * 100) + "%"; };
+  $("best").textContent = "…"; $("bestname").textContent = "testing the available policies on these parameters"; $("poltab").textContent = ""; $("polnote").textContent = "";
+  const probe = new R.Env(c), fitting = PRESETS.filter(p => p.config.N === c.N && p.config.M === c.M);
+  for (let q = 0; q < fitting.length; q++) { msg(`Loading PPO policy ${q + 1} of ${fitting.length}`); bar(0.3 * q / fitting.length); await loadPolicy(fitting[q].id); if (token !== searchToken) return; }
+  const names = [];
+  for (const p of fitting) { const pol = S.policies.get("PPO:" + p.id); if (pol && pol.fits(probe)) names.push("PPO:" + p.id); }
+  names.push("SN swap-ASAP", "FN swap-ASAP", "DISTILL-SWAP");
+  for (let nd = 0; nd < (c.M >= 2 ? c.N : 1); nd++) for (const age of [0, 1, 2, 3, 5, 8]) names.push(`DISTILL-SYNC(${nd},${age})`);
+  // round 1: a few episodes each, the same random numbers for every policy
+  const CAP1 = 250, first = [];
+  for (let q = 0; q < names.length; q++) {
+    msg(`Trying ${names.length} policies: ${q + 1}`); bar(0.3 + 0.35 * q / names.length); await tick(); if (token !== searchToken) return;
+    const r = R.runEpisodes(c, S.policy(names[q]), 14, 11, CAP1, 4);
+    const tot = r.times.length + r.fails;
+    first.push({name: names[q], score: (r.times.reduce((a, b) => a + b, 0) + r.fails * 2 * CAP1) / tot, ok: r.times.length});
+  }
+  first.sort((a, b) => a.score - b.score);
+  const sync = first.find(x => x.name.startsWith("DISTILL-SYNC("));
+  S.sync = sync.name.slice(13, -1).split(",").map(Number);
+  const pool = first.filter(x => x.ok > 0 && (!x.name.startsWith("DISTILL-SYNC(") || x === sync)).map(x => x === sync ? "DISTILL-SYNC" : x.name);
+  // round 2: the best few, 200 episodes each
+  const finals = [], top = pool.slice(0, 4);
+  for (let q = 0; q < top.length; q++) {
+    const times = []; let fails = 0;
+    for (let part = 0; part < 8; part++) {
+      msg(`Measuring the best ${top.length}: ${label(top[q])}`); bar(0.65 + 0.35 * (q + part / 8) / top.length); await tick(); if (token !== searchToken) return;
+      const r = R.runEpisodes(c, S.policy(top[q]), 25, 100 + part, 600);
+      times.push(...r.times); fails += r.fails;
+    }
+    finals.push(Object.assign({name: top[q], fails, total: times.length + fails}, stat(times)));
+  }
+  finals.sort((a, b) => (a.mean == null ? 1e9 : a.mean + 1200 * a.fails / a.total) - (b.mean == null ? 1e9 : b.mean + 1200 * b.fails / b.total));
+  const res = {finals, others: pool.slice(4), sync: S.sync.slice(), tried: names.length};
+  cache.set(key, res);
+  if (token !== searchToken) return;
+  result = res; bar(1); showResult();
+  setHintOptions(); hint = st.done ? null : S.suggest($("hintpol").value); render(); estimate();
+}
+function showResult() {
+  const ex = exactPreset(cfg), best = result.finals[0];
+  S.sync = result.sync.slice(); $("searchbar").style.width = "100%";
+  if (!best) {
+    $("best").textContent = "no delivery"; $("bestname").textContent = "none of the policies delivered";
+    $("searchmsg").textContent = `Tried ${result.tried} policies, each for 250 time steps.`;
+    $("polnote").textContent = "The target is probably out of reach at these parameters: for example f_T above what f_0, the swaps along the chain and distillation can give, or memories that decay too fast. Lower f_T, raise f_0 or T_coh, or allow more memories.";
+    $("poltab").textContent = ""; $("s-par").textContent = "par: no policy delivers"; return;
+  }
+  const own = ex && best.name === "PPO:" + ex.id;       // trained setting: the paper's value is the more precise one
+  $("best").textContent = own ? `${ex.ppo.t.toFixed(2)} ± ${ex.ppo.se.toFixed(2)}` : pm(best);
+  $("bestname").textContent = `${label(best.name)}: expected waiting time from the empty chain` + (own ? " (paper's value, 2000 episodes)" : "");
+  $("searchmsg").textContent = `Best of ${result.tried} policies tested on these parameters (200 episodes for the best ${result.finals.length}).`;
+  const rows = result.finals.map((f, q) => [label(f.name), pm(f) + (f.fails ? ` (${Math.round(100 * (1 - f.fails / f.total))}% delivered)` : ""), q ? "" : "lead"]);
+  if (ex) { rows[0][0] += own ? ", measured here (200 episodes)" : ""; if (!own) rows.push([`Paper's table, PPO (2000 episodes)`, `${ex.ppo.t.toFixed(2)} ± ${ex.ppo.se.toFixed(2)}`, ""]); if (ex.exact) rows.push(["Exact optimum (dynamic programming)", ex.exact.toFixed(2), ""]); }
+  $("poltab").innerHTML = rows.map(r => `<tr class="${r[2]}"><td>${r[0]}</td><td>${r[1]}</td></tr>`).join("");
+  $("polnote").textContent = ex ? "PPO is close to the optimum for this setting, not proven optimal."
+    : "This is the best policy available without training, not the optimum: a PPO policy trained for exactly these parameters could be faster.";
+  $("s-par").textContent = `par ${parValue().toFixed(1)} (${label(best.name)})`;
+}
+function parValue() {
+  const best = result && result.finals[0], ex = exactPreset(cfg);
+  return !best ? null : ex && best.name === "PPO:" + ex.id ? ex.ppo.t : best.mean;
+}
+function setHintOptions() {
+  const pick = $("hintpol"), names = result ? result.finals.map(f => f.name).concat(result.others) : [];
+  for (const b of ["DISTILL-SYNC", "DISTILL-SWAP", "SN swap-ASAP", "FN swap-ASAP"]) if (!names.includes(b)) names.push(b);
+  pick.textContent = "";
+  for (const n of names) pick.add(new Option(label(n), n));
+  pick.value = result && result.finals.length ? result.finals[0].name : "DISTILL-SWAP";
+}
+
+// ------------------------------------------------------------------ episode
+function resetEpisode() {
+  stopAuto(); slots.clear(); seen = new Set(); counts = {you: 0, policy: 0, same: 0}; lastNews = 0;
+  $("coach").hidden = true; if ($("summary").open) $("summary").close();
+  apply(S.start(cfg, +$("seed").value || 0));
+  showRecord();
+}
+function apply(state) {
+  st = state; spec = emptySpec(); sel = null;
+  hint = st.done ? null : S.suggest($("hintpol").value);
+  render(); estimate();
+  if (st.done) { stopAuto(); showSummary(); }
+}
+function render() {
+  const showHint = $("showhint").checked && hint;
+  $("s-t").textContent = st.t;
+  const fb = st.e2e_belief, ft = st.e2e_true, shown = view === "true" ? ft : fb;
+  $("s-f").textContent = shown == null ? "none" : shown.toFixed(4);
+  const scale = f => Math.max(0, Math.min(100, (f - 0.5) / 0.5 * 100));
+  $("s-fbar").style.width = (shown == null ? 0 : scale(shown)) + "%"; $("s-ftick").style.left = scale(st.fT) + "%";
+  $("s-fs").textContent = `target f_T = ${st.fT}` + (view === "both" && st.delays ? `; believed ${fb == null ? "none" : fb.toFixed(4)}, true ${ft == null ? "none" : ft.toFixed(4)}` : "");
+  $("s-flight").innerHTML = st.flight.length ? st.flight.map(f => `${f.text}: in <span class="num">${f.dt}</span>`).join("<br>") : "none";
+  $("belief-title").textContent = st.delays ? `What the agent at node ${st.k} knows` : "Links (no communication delays: the agent sees the true chain)";
+  $("v-true").hidden = view === "belief" || !st.delays;
+  $("v-belief").hidden = view === "true" && st.delays;
+  $("logcard").classList.toggle("hide-phys", view === "belief" && st.delays);
+  drawTrue(); drawBelief(showHint); drawGenRow(showHint); drawSelBar(); drawBuilder(showHint); drawNews();
+  const c = cleanSpec(spec), live = !st.done;
+  $("send").disabled = !live; $("send").textContent = isEmpty(c) ? "Wait one step" : "Send and advance one step";
+  $("stephint").disabled = !live; $("stephint").textContent = `Step with ${label($("hintpol").value)}`;
+  $("auto").disabled = !live; $("auto").textContent = autoTimer ? "Stop auto-play" : "Auto-play";
+  $("undo").disabled = !st.undo; $("reset").disabled = false; $("copylog").disabled = false;
+  $("plan").innerHTML = st.done ? "Episode finished." : isEmpty(c) ? "Nothing planned: sending now means waiting one step." : "Planned: <b>" + S.env.describe(S.compose(c)) + "</b>";
+  $("hintline").hidden = !showHint;
+  if (showHint) $("hintline").textContent = `${label($("hintpol").value)} would send: ${hint.text}`;
+  const log = $("log"); log.textContent = "";
+  if (!st.log.length) log.innerHTML = `<li><span class="t">t = 0</span><span class="muted">All memories empty. Order generation on the segments to begin.</span></li>`;
+  for (const e of st.log) {
+    const li = document.createElement("li"); li.className = e.kind;
+    li.innerHTML = `<span class="t">t = ${e.t}</span><span></span>`;
+    li.lastChild.textContent = e.kind === "sent" ? `${e.who === "you" ? "You" : label(e.who)} sent: ${e.text}` : e.text;
+    log.append(li);
+  }
+  log.scrollTop = log.scrollHeight;
+}
+function drawNews() {                       // what the last step brought
+  const box = $("news"), items = st.log.slice(lastNews).filter(e => (e.kind === "good" || e.kind === "bad" || e.kind === "done") && !(view === "belief" && st.delays && e.kind !== "done"));
+  if (!st.log.length) { box.innerHTML = `<span>All memories are empty. Start by ordering generation attempts.</span>`; return; }
+  box.innerHTML = items.length ? "" : `<span>Nothing new happened in the chain in this step.</span>`;
+  for (const e of items.slice(-6)) { const s = document.createElement("span"); s.className = e.kind === "bad" ? "bad" : "good"; s.textContent = e.text; box.append(s); }
+}
+
+// ------------------------------------------------------------------ drawing
+const W = 920, PAD = 70, BOX = 64;
+const geo = () => { const top = 22 + 26 * Math.max(st.N - 2, 0) + 6 * st.M, h = 26 + st.M * 24; return {top, h, H: top + h + 30}; };
+const nx = n => PAD + n * (W - 2 * PAD) / (st.N - 1);
+const my = (g, m) => g.top + 26 + m * 24;
+const colour = f => `hsl(${Math.round(20 + 150 * Math.max(0, Math.min(1, (f - 0.5) / 0.5)))} 72% var(--fl))`;
+const width = f => 2.5 + 2.5 * Math.max(0, (f - 0.5) / 0.5);
+function linkPath(g, i, j, a, b) {
+  const x1 = nx(i) + 17, y1 = my(g, a), x2 = nx(j) - 17, y2 = my(g, b);
+  if (j - i === 1) return {d: `M${x1} ${y1}L${x2} ${y2}`, lx: (x1 + x2) / 2, ly: (y1 + y2) / 2 - 7};
+  const cy = g.top - 26 * (j - i - 1) - 6 * a + 4;
+  return {d: `M${x1} ${y1}C${x1 + 46} ${cy} ${x2 - 46} ${cy} ${x2} ${y2}`, lx: (x1 + x2) / 2, ly: 0.125 * (y1 + y2) + 0.75 * cy - 6};
+}
+function frame(svg, g, busy) {
+  svg.setAttribute("viewBox", `0 0 ${W} ${g.H}`);
+  let s = "";
+  for (let n = 0; n < st.N; n++) {
+    s += `<rect class="node${n === st.k && st.delays ? " agent" : ""}" x="${nx(n) - BOX / 2}" y="${g.top}" width="${BOX}" height="${g.h}" rx="9"/>`;
+    s += `<text class="nl" x="${nx(n)}" y="${g.top + 15}" text-anchor="middle">node ${n}</text>`;
+    if (n === st.k && st.delays) s += `<text class="nl" x="${nx(n)}" y="${g.top + g.h + 16}" text-anchor="middle" style="fill:var(--accent)">agent</text>`;
+    for (let m = 0; m < st.M; m++) {
+      if (n > 0) s += `<circle class="mem${busy.has(`${n}L${m}`) ? " busy" : ""}" cx="${nx(n) - 17}" cy="${my(g, m)}" r="6"/>`;
+      if (n < st.N - 1) s += `<circle class="mem${busy.has(`${n}R${m}`) ? " busy" : ""}" cx="${nx(n) + 17}" cy="${my(g, m)}" r="6"/>`;
+    }
+  }
+  return s;
+}
+function freeSlot(used, key) { for (let m = 0; m < st.M; m++) if (!used.has(key + m)) { used.add(key + m); return m; } return st.M - 1; }
+function drawTrue() {
+  const g = geo(), used = new Set(), live = new Set(st.links.map(l => l.id));
+  for (const id of [...slots.keys()]) if (!live.has(id)) slots.delete(id);
+  for (const l of st.links) if (slots.has(l.id)) { const s = slots.get(l.id); used.add(`${l.i}R${s.a}`); used.add(`${l.j}L${s.b}`); }
+  for (const l of st.links) if (!slots.has(l.id)) slots.set(l.id, {a: freeSlot(used, `${l.i}R`), b: freeSlot(used, `${l.j}L`)});
+  let body = "";
+  for (const l of st.links) {
+    const s = slots.get(l.id), p = linkPath(g, l.i, l.j, s.a, s.b), won = l.i === 0 && l.j === st.N - 1 && l.f >= st.fT && l.valid;
+    const cls = [won ? "won" : "", !seen.has(l.id) && l.heralded && l.valid ? "new" : "", l.valid ? "" : "fail"].filter(Boolean).join(" ");
+    const dash = l.heralded ? ` pathLength="1"` : ` stroke-dasharray="7 5"`;
+    body += `<g class="${cls}"><title>link ${l.i}–${l.j}, F = ${l.f.toFixed(4)}, created ${l.age} step(s) ago${l.heralded ? "" : `, outcome reaches its nodes in ${l.wait}`}</title>`
+      + `<path class="l" d="${p.d}" stroke="${l.valid ? colour(l.f) : "var(--bad)"}" stroke-width="${l.valid ? width(l.f) : 2}"${dash}/>`
+      + `<text class="lab" x="${p.lx}" y="${p.ly}" text-anchor="middle"${l.valid ? "" : ' style="fill:var(--bad)"'}>${l.valid ? l.f.toFixed(3) : "✕ failed"}${l.heralded ? "" : " …"}</text></g>`;
+  }
+  st.reserved.forEach((n, i) => { for (let q = 0; q < n; q++) {
+    const p = linkPath(g, i, i + 1, freeSlot(used, `${i}R`), freeSlot(used, `${i + 1}L`));
+    body += `<path class="try" d="${p.d}"><title>generation attempt on ${i}–${i + 1}</title></path>`; } });
+  seen = live;
+  $("svg-true").innerHTML = frame($("svg-true"), g, used) + body;
+}
+const key = b => `${b.p}-${b.r}`;
+function drawBelief(showHint) {
+  const g = geo(), used = new Set(), h = showHint ? hint.spec : emptySpec();
+  let body = "";
+  const tagsOf = (b, s) => {
+    const t = [];
+    if (s.disc.some(x => x[0] === b.p && x[1] === b.r)) t.push("discard");
+    if ((s.dist[b.p] || []).some(x => x.includes(b.r))) t.push("distil");
+    if ((s.swap[b.j] || []).some(x => x[0] === b.lr) || (s.swap[b.i] || []).some(x => x[1] === b.rr)) t.push("swap");
+    return t;
+  };
+  for (const b of [...st.belief].sort((x, y) => (y.j - y.i) - (x.j - x.i) || x.p - y.p || x.r - y.r)) {
+    const p = linkPath(g, b.i, b.j, freeSlot(used, `${b.i}R`), freeSlot(used, `${b.j}L`));
+    const mine = tagsOf(b, spec), theirs = tagsOf(b, h), won = b.i === 0 && b.j === st.N - 1 && b.f >= st.fT;
+    body += `<g${won ? ' class="won"' : ""}>` + (theirs.length ? `<path class="halo" d="${p.d}"/>` : "") + (sel === key(b) ? `<path class="sel" d="${p.d}"/>` : "")
+      + `<path class="l" d="${p.d}" stroke="${colour(b.f)}" stroke-width="${width(b.f)}"${mine.includes("discard") ? ' stroke-dasharray="2 6"' : ""}/>`
+      + `<text class="lab" x="${p.lx}" y="${p.ly}" text-anchor="middle">${b.f.toFixed(3)}${mine.length ? `<tspan class="tag"> ${mine.join(" + ")}</tspan>` : ""}</text>`
+      + `<path class="hit" d="${p.d}" data-key="${key(b)}" tabindex="0" role="button" aria-label="link ${b.i}–${b.j} number ${b.r + 1}, fidelity ${b.f.toFixed(3)}"><title>link ${b.i}–${b.j} #${b.r + 1}${theirs.length ? `; hint: ${theirs.join(", ")}` : ""}</title></path></g>`;
+  }
+  const svg = $("svg-belief");
+  svg.innerHTML = frame(svg, g, used) + body;
+  for (const el of svg.querySelectorAll(".hit")) {
+    el.onclick = () => clickLink(el.dataset.key);
+    el.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); clickLink(el.dataset.key); } };
+  }
+}
+function drawGenRow(showHint) {
+  const row = $("genrow"); row.textContent = "";
+  row.style.gridTemplateColumns = `repeat(${st.N - 1},1fr)`; row.style.padding = `0 ${PAD / W * 100}%`;
+  for (let i = 0; i < st.N - 1; i++) {
+    const n = spec.gen[i] || 0, max = st.gen_max[i], hn = showHint ? (hint.spec.gen[i] || 0) : 0;
+    const d = document.createElement("div"); d.className = "gen";
+    d.innerHTML = `<span class="muted">generate on ${i}–${i + 1}</span><span class="step"><button type="button" aria-label="fewer attempts on ${i}–${i + 1}">−</button><span class="n${n ? " set" : ""}">×${n}</span><button type="button" aria-label="more attempts on ${i}–${i + 1}">+</button></span>`
+      + (hn ? `<span class="hb">hint ×${hn}</span>` : max ? "" : `<span class="muted">no free memory</span>`);
+    const [minus, plus] = d.querySelectorAll("button");
+    minus.disabled = st.done || n <= 0; plus.disabled = st.done || n >= max;
+    minus.onclick = () => { spec.gen[i] = n - 1; render(); };
+    plus.onclick = () => { spec.gen[i] = n + 1; render(); };
+    row.append(d);
+  }
+}
+function drawSelBar() {
+  const bar = $("selbar"); bar.textContent = "";
+  const b = st.belief.find(x => key(x) === sel);
+  if (!b || st.done) { sel = null; return; }
+  const on = spec.disc.some(x => x[0] === b.p && x[1] === b.r);
+  bar.innerHTML = `<span>Selected link ${b.i}–${b.j} #${b.r + 1} (<span class="num">${b.f.toFixed(3)}</span>). Click a second link to swap or distil, or</span>`;
+  const btn = document.createElement("button"); btn.type = "button"; btn.textContent = on ? "keep it" : "discard it";
+  btn.onclick = () => { toggleDisc(b.p, b.r); sel = null; render(); };
+  bar.append(btn);
+}
+
+// ------------------------------------------------------------------ composing an instruction
+function toggleDisc(p, r) { const n = spec.disc.length; spec.disc = spec.disc.filter(x => !(x[0] === p && x[1] === r)); if (spec.disc.length === n) spec.disc.push([p, r]); }
+function toggleSwap(node, a, b) {
+  const cur = spec.swap[node] || [];
+  spec.swap[node] = hasPair(cur, a, b) ? cur.filter(x => !(x[0] === a && x[1] === b)) : [...cur.filter(x => x[0] !== a && x[1] !== b), [a, b]];
+}
+function toggleDist(p, a, b) {
+  const cur = spec.dist[p] || [];
+  spec.dist[p] = hasPair(cur, a, b) ? cur.filter(x => !(x[0] === a && x[1] === b)) : [...cur.filter(x => !x.includes(a) && !x.includes(b)), [a, b]];
+}
+function clickLink(k) {
+  if (st.done) return;
+  const b2 = st.belief.find(x => key(x) === k), b1 = st.belief.find(x => key(x) === sel);
+  if (!b1) sel = k;
+  else if (b1 === b2) sel = null;
+  else if (b1.p === b2.p && Math.max(b1.r, b2.r) < st.M) { toggleDist(b1.p, Math.min(b1.r, b2.r), Math.max(b1.r, b2.r)); sel = null; }
+  else if (b1.j === b2.i && b1.lr < st.M && b2.rr < st.M) { toggleSwap(b1.j, b1.lr, b2.rr); sel = null; }
+  else if (b2.j === b1.i && b2.lr < st.M && b1.rr < st.M) { toggleSwap(b2.j, b2.lr, b1.rr); sel = null; }
+  else sel = k;
+  render();
+}
+function drawBuilder(showHint) {
+  const box = $("builder"); box.textContent = "";
+  if (st.done) { box.innerHTML = `<p class="note">The episode is finished. Reset it to play again.</p>`; return; }
+  const h = showHint ? hint.spec : emptySpec();
+  const group = title => { const g = document.createElement("div"); g.className = "grp"; g.innerHTML = `<div class="gt">${title}</div><div class="chips"></div>`; box.append(g); return g.lastChild; };
+  const chip = (into, html, on, hinted, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = "chip" + (on ? " on" : "") + (hinted ? " hinted" : ""); b.innerHTML = html + (hinted ? ` <span class="hb"${on ? ' style="color:inherit"' : ""}>hint</span>` : ""); b.setAttribute("aria-pressed", on); b.onclick = () => { fn(); render(); }; into.append(b); };
+  const lf = b => b ? `${b.i}–${b.j} <span class="f">${b.f.toFixed(3)}</span>` : "unconfirmed";
+  for (let i = 0; i < st.N - 1; i++) if (st.gen_max[i]) {
+    const into = group(`Generate on segment ${i}–${i + 1}`);
+    for (let n = 0; n <= st.gen_max[i]; n++) chip(into, n ? `${n} attempt${n > 1 ? "s" : ""}` : "none", (spec.gen[i] || 0) === n, n > 0 && (h.gen[i] || 0) === n, () => { spec.gen[i] = n; });
+  }
+  for (const [node, lim] of Object.entries(st.swap)) if (lim.nl && lim.nr) {
+    const into = group(`Swap at node ${node}`);
+    for (let a = 0; a < lim.nl; a++) for (let b = 0; b < lim.nr; b++)
+      chip(into, `left #${a + 1} (${lf(st.belief.find(x => x.j === +node && x.lr === a))}) with right #${b + 1} (${lf(st.belief.find(x => x.i === +node && x.rr === b))})`,
+        hasPair(spec.swap[node], a, b), hasPair(h.swap[node], a, b), () => toggleSwap(node, a, b));
+  }
+  st.pairs.forEach((pr, p) => {
+    const n = st.poss[p], f = r => lf(st.belief.find(x => x.p === p && x.r === r));
+    if (n >= 2) { const into = group(`Distil between nodes ${pr[0]} and ${pr[1]}`);
+      for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) chip(into, `#${a + 1} (${f(a)}) with #${b + 1} (${f(b)})`, hasPair(spec.dist[p], a, b), hasPair(h.dist[p], a, b), () => toggleDist(p, a, b)); }
+  });
+  st.pairs.forEach((pr, p) => {
+    const n = st.poss[p];
+    if (n >= 1) { const into = group(`Discard between nodes ${pr[0]} and ${pr[1]}`);
+      for (let r = 0; r < n; r++) chip(into, `#${r + 1} (${lf(st.belief.find(x => x.p === p && x.r === r))})`, hasPair(spec.disc, p, r), hasPair(h.disc, p, r), () => toggleDisc(p, r)); }
+  });
+  if (!box.children.length) box.innerHTML = `<p class="note">Nothing can be ordered right now except waiting.</p>`;
+  if (showHint && !isEmpty(h)) { const b = document.createElement("button"); b.type = "button"; b.textContent = "Copy the hint into my instruction"; b.style.marginTop = "12px";
+    b.onclick = () => { spec = Object.assign(emptySpec(), JSON.parse(JSON.stringify(h))); render(); }; box.append(b); }
+}
+
+// ------------------------------------------------------------------ remaining expected waiting time
+async function estimate() {
+  const token = ++rollToken, name = $("hintpol").value;
+  if (st.done) { $("s-rem").textContent = "0"; $("s-rems").textContent = "delivered"; return; }
+  $("s-rem").textContent = "…"; $("s-rems").textContent = `simulating ${label(name)} from this state`;
+  const times = []; let fails = 0, chunk = 4, c = 0; const t0 = performance.now();
+  while (times.length + fails < 300 && performance.now() - t0 < 2500) {
+    await tick();
+    if (token !== rollToken) return;
+    const t1 = performance.now();
+    for (const x of S.rollouts(name, chunk, c++, 600)) x < 0 ? fails++ : times.push(x);
+    chunk = Math.max(1, Math.min(40, Math.round(chunk * 40 / Math.max(performance.now() - t1, 1))));
+    const s = stat(times);
+    $("s-rem").textContent = s.mean == null ? "> 600" : s.mean.toFixed(1) + (s.se == null ? "" : " ± " + s.se.toFixed(1));
+    $("s-rems").textContent = `${label(name)}, ${s.n + fails} continuations` + (fails ? `, ${fails} without delivery in 600 steps` : "");
+  }
+}
+
+// ------------------------------------------------------------------ controls
+function stopAuto() { if (autoTimer) { clearInterval(autoTimer); autoTimer = null; } }
+function stepHint() { counts.policy++; lastNews = st.log.length; $("coach").hidden = true; apply(S.stepPolicy($("hintpol").value)); }
+$("send").onclick = () => {
+  const mine = cleanSpec(spec), theirs = hint ? cleanSpec(hint.spec) : null, same = theirs && JSON.stringify(mine) === JSON.stringify(theirs), text = hint ? hint.text : "";
+  try { lastNews = st.log.length; const next = S.stepSpec(mine, "you"); counts.you++; if (same) counts.same++; apply(next); }
+  catch (e) { $("plan").textContent = "That instruction is not allowed in this state. Clear it and try again."; return; }
+  const c = $("coach"); c.hidden = false; c.className = "coach " + (same ? "same" : "diff");
+  c.textContent = same ? `Your last step: the same choice as ${label($("hintpol").value)}.` : `Your last step: ${label($("hintpol").value)} would have sent ${text}.`;
+};
+$("stephint").onclick = stepHint;
+$("auto").onclick = () => { if (autoTimer) { stopAuto(); render(); } else { autoTimer = setInterval(() => st.done ? stopAuto() : stepHint(), 650); render(); } };
+$("undo").onclick = () => { stopAuto(); if ($("summary").open) $("summary").close(); $("coach").hidden = true; lastNews = 1e9; apply(S.undo()); };
+$("reset").onclick = resetEpisode;
+$("newseed").onclick = () => { $("seed").value = Math.floor(Math.random() * 100000); resetEpisode(); };
+$("seed").onchange = resetEpisode;
+$("hintpol").onchange = () => { hint = st.done ? null : S.suggest($("hintpol").value); render(); estimate(); };
+$("showhint").onchange = render;
+for (const b of document.querySelectorAll(".seg button")) b.onclick = () => { view = b.dataset.view; document.querySelectorAll(".seg button").forEach(x => x.classList.toggle("on", x === b)); if (st) render(); };
+$("copylog").onclick = async () => {
+  const head = `# ${KEYS.map(k => `${k}=${cfg[k]}`).join(", ")}; seed ${$("seed").value}`;
+  const text = [head, ...st.log.map(e => `t=${e.t}\t${e.kind === "sent" ? (e.who + " sent: ") : ""}${e.text}`)].join("\n");
+  try { await navigator.clipboard.writeText(text); $("copylog").textContent = "Copied"; } catch (e) { $("copylog").textContent = "Copy not allowed here"; }
+  setTimeout(() => $("copylog").textContent = "Copy log", 1500);
+};
+
+// ------------------------------------------------------------------ record and summary
+function getRecord() { try { return JSON.parse(localStorage.getItem("rpx-best") || "{}")[keyOf(cfg)] || null; } catch (e) { return null; } }
+function saveRecord(t) { try { const all = JSON.parse(localStorage.getItem("rpx-best") || "{}"); all[keyOf(cfg)] = t; localStorage.setItem("rpx-best", JSON.stringify(all)); } catch (e) {} }
+function showRecord() { const r = getRecord(); $("record").textContent = (r ? `Your fastest delivery at these parameters: ${r} time steps. ` : "") + "The same seed with the same instructions repeats the same episode."; }
+function showSummary() {
+  if (st.truncated) return;
+  const par = parValue(), ex = exactPreset(cfg), own = counts.you > 0;
+  const stars = par == null ? 0 : st.t <= par ? 3 : st.t <= 1.5 * par ? 2 : 1;
+  $("sum-stars").innerHTML = par == null ? "" : "<b>★</b>".repeat(stars) + "★".repeat(3 - stars);
+  const old = getRecord(); let rec = "";
+  if (own && (!old || st.t < old)) { saveRecord(st.t); rec = old ? ` New personal best (before: ${old}).` : " First delivery at these parameters: this is your time to beat."; showRecord(); }
+  $("sum-h").textContent = `Delivered in ${st.t} time steps`;
+  $("sum-p").textContent = `End-to-end fidelity ${st.e2e_belief.toFixed(4)}, target ${st.fT}.`
+    + (par == null ? "" : st.t <= par ? ` At or below par (${par.toFixed(1)}): luck helps in a single episode, the average is what counts.` : ` Par is ${par.toFixed(1)}.`)
+    + (own ? ` You matched the policy on ${counts.same} of your ${counts.you} steps.` : "") + rec;
+  const who = counts.policy === 0 ? "You" : counts.you === 0 ? label($("hintpol").value) : "You and the policy";
+  const rows = [[`${who}, this episode`, st.t, "you"]];
+  if (result) for (const f of result.finals) rows.push([label(f.name) + ", average", pm(f), ""]);
+  if (ex) { rows.push(["Paper's table, PPO average", `${ex.ppo.t.toFixed(2)} ± ${ex.ppo.se.toFixed(2)}`, ""]); if (ex.exact) rows.push(["Exact optimum, average", ex.exact.toFixed(2), ""]); }
+  $("sum-t").innerHTML = rows.map(r => `<tr class="${r[2]}"><td>${r[0]}</td><td>${r[1]}</td></tr>`).join("");
+  if ($("summary").showModal) $("summary").showModal(); else $("summary").setAttribute("open", "");
+}
+$("again").onclick = resetEpisode;
+$("another").onclick = () => $("newseed").onclick();
+$("closesum").onclick = () => $("summary").close();
+
+// ------------------------------------------------------------------ start
+buildControls();
+const saved = window.claude?.hot?.data;
+setControls(saved?.cfg && KEYS.every(k => k in saved.cfg) ? saved.cfg : PRESETS[0].config);
+if (saved?.seed != null) $("seed").value = saved.seed;
+window.claude?.hot?.snapshot?.(() => ({cfg, seed: +$("seed").value}));
+applyParams();
+</script>
+</body>
+</html>
