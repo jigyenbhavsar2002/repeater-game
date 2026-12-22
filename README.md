@@ -5,7 +5,7 @@ You are the agent that controls the chain: create an end-to-end entangled link a
 fidelity in as few time steps as you can, and compare your result with a policy trained by
 reinforcement learning (PPO).
 
-**Play it here: https://jigyenbhavsar2002.github.io/REPOSITORY_NAME/**
+**Play it here: https://jigyenbhavsar2002.github.io/repeater-game/**
 
 Nothing has to be installed. The simulator runs entirely in the browser.
 
